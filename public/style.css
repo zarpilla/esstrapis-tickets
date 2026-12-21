@@ -136,3 +136,47 @@ select.status-select option { background: var(--card); color: var(--text); font-
 .files { list-style: none; padding: 0; display: grid; gap: .8rem; }
 .files li { display: flex; flex-direction: column; gap: .2rem; }
 .files img { max-width: 100%; max-height: 320px; border: 1px solid var(--border); border-radius: 6px; }
+
+/* Email switch in the top bar: always visible, also on phones */
+.mail-switch { display: inline-flex; align-items: center; gap: .45rem; margin: 0; font-weight: 500; font-size: .85rem; cursor: pointer; white-space: nowrap; }
+.mail-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.switch-track { position: relative; width: 2.1rem; height: 1.2rem; border-radius: 99px; background: var(--border); transition: background .15s; flex: none; }
+.switch-track::after { content: ""; position: absolute; top: .15rem; left: .15rem; width: .9rem; height: .9rem; border-radius: 50%; background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+.mail-switch input:checked + .switch-track { background: var(--accent); }
+.mail-switch input:checked + .switch-track::after { transform: translateX(.9rem); }
+.mail-switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mail-switch input:disabled + .switch-track { opacity: .6; }
+.switch-label .short { display: none; }
+@media (max-width: 560px) { #username { display: none; } .switch-label .long { display: none; } .switch-label .short { display: inline; } .topbar { flex-wrap: wrap; row-gap: .5rem; } .top-actions { margin-left: auto; } }
+
+/* Attachments being prepared: picked, pasted or dropped */
+form.dragging { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: 8px; }
+.attach { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .7rem; }
+.attach-btn { display: inline-block; margin: 0; padding: .4rem .8rem; border: 1px solid var(--border); border-radius: 7px; font-weight: 500; font-size: .9rem; cursor: pointer; }
+.attach-btn::before { content: "📎 "; }
+.attach-btn:hover { border-color: var(--accent); }
+.attach-hint { font-size: .85rem; }
+.pending-files { list-style: none; display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .7rem; padding: 0; }
+.pending { display: inline-flex; align-items: center; gap: .4rem; max-width: 100%; padding: .25rem .3rem .25rem .6rem; border: 1px solid var(--border); border-radius: 8px; font-size: .85rem; background: var(--bg); }
+.pending.image { padding-left: .25rem; }
+.pending img { width: 56px; height: 42px; object-fit: cover; border-radius: 5px; display: block; }
+.pending .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
+
+/* Conversation */
+.messages { list-style: none; margin: 0 0 1rem; padding: 0; display: flex; flex-direction: column; gap: .8rem; }
+.msg { max-width: min(88%, 680px); align-self: flex-start; padding: .55rem .85rem .65rem; border: 1px solid var(--border); border-radius: 12px 12px 12px 4px; background: var(--bg); }
+.msg.mine { align-self: flex-end; border-radius: 12px 12px 4px 12px; background: var(--queued); border-color: transparent; }
+.msg.team { background: var(--done); border-color: transparent; }
+.msg.ai { background: var(--review); border-color: transparent; }
+.msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; font-size: .82rem; margin-bottom: .2rem; }
+.msg.team .msg-head strong { color: var(--done-t); }
+.msg.ai .msg-head strong { color: var(--review-t); }
+.badge.team { background: var(--done-t); color: var(--card); font-size: .7rem; padding: 0 .4rem; }
+.msg-body > :first-child { margin-top: 0; }
+.msg-body > :last-child { margin-bottom: 0; }
+.msg-body p { margin: .4rem 0; white-space: pre-line; }
+.msg-body img { max-height: 260px; max-width: 100%; display: block; margin: .3rem 0; cursor: zoom-in; }
+.messages .empty { align-self: center; }
+.composer { border-top: 1px solid var(--border); padding-top: 1rem; }
+.ai-check { font-size: .9rem; }
+.ai-note { font-size: .9rem; }

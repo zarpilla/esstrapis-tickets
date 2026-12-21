@@ -233,7 +233,7 @@ describe('tickets app', () => {
     assert.doesNotMatch(md, /Question: Which columns/)
     assert.match(md, /Attachments: `captura.png`, `notes.txt`, `extra.png`/)
     assert.match(md, /## Original report\n> Voldria exportar/)
-    assert.match(md, /## Conversation\n\*\*[\d-]+ · Anna \(anna\):\*\*\n> Totes les columnes, si us plau\n\n\*\*[\d-]+ · AI:\*\*\n> He afegit/)
+    assert.match(md, /## Conversation\n\*\*\d{4}-\d\d-\d\d \d\d:\d\d · Anna \(anna\):\*\*\n> Totes les columnes, si us plau\n>\n> !\[extra\.png\]\(files\/[a-f0-9]{24}\.png\)\n\n\*\*[\d-]+ [\d:]+ · AI:\*\*\n> He afegit/)
     assert.match(md, /## Conversation[\s\S]*## Log\n[\s\S]*follow-up from anna \(AI updated the ticket\)\n$/)
 
     const { issue } = await (await call(anna, '/issues/001')).json()
@@ -403,7 +403,11 @@ describe('tickets app', () => {
       assert.strictEqual(issue.original, undefined)
       assert.match(issue.html, new RegExp(`<h1>${id} — CA Export members</h1>`))
       assert.match(issue.html, /<h2>CA Description<\/h2>\n<p>ca: Members cannot be exported\.<\/p>/)
-      assert.match(issue.html, /<h2>Informe original<\/h2>\n<blockquote>\n<p>Voldria exportar les sòcies<\/p>/)
+      // The user's own words are the first message of the conversation, not part of the body.
+      assert.doesNotMatch(issue.html, /Informe original|Voldria exportar/)
+      assert.strictEqual(issue.messages[0].first, true)
+      assert.strictEqual(issue.messages[0].mine, true)
+      assert.match(issue.messages[0].html, /<p>Voldria exportar les sòcies<\/p>/)
       assert.match(issue.html, /<h2>Historial<\/h2>\n<ul>\n<li>[\d-]+ — creat<\/li>/)
       assert.strictEqual(fs.readFileSync(file, 'utf8'), english)
       assert.strictEqual((await (await call(anna, '/issues')).json()).issues.find((i) => i.id === id).title, 'Exporta Export members')
@@ -507,7 +511,7 @@ describe('tickets app', () => {
     assert.strictEqual(res.headers.get('location'), '/#/')
     const cookie = res.headers.get('set-cookie').split(';')[0]
     const { user } = await (await call(cookie, '/me')).json()
-    assert.deepStrictEqual(user, { username: 'nuria@coop-a.cat', name: 'Núria', role: 'user', tenant: 'coop-a' })
+    assert.deepStrictEqual(user, { username: 'nuria@coop-a.cat', name: 'Núria', role: 'user', tenant: 'coop-a', emails: true, canEmail: true })
     // The tenant registered itself.
     assert.strictEqual(tenants.find('coop-a').name, 'Coop A')
     assert.ok(tenants.find('coop-a').lastLogin)
@@ -695,6 +699,89 @@ describe('tickets app', () => {
       assert.strictEqual(sends, 0)
       assert.strictEqual(await mailer.ready(), false)
       assert.strictEqual(verifies, 1)
+    } finally {
+      mailer.setTransport(null)
+    }
+  })
+
+  test('messages make a conversation with their images inline, the AI is optional, and each user chooses emails', async () => {
+    const users = require('../lib/users')
+    const mailer = require('../lib/mailer')
+    users.upsert({ username: 'jana@coop.cat', name: 'Jana', role: 'user', password: 'jana-password-1' })
+    users.upsert({ username: 'team@coop.cat', name: 'Equip Jordi', role: 'admin', password: 'team-password-1' })
+    const sent = []
+    mailer.setTransport({ sendMail: async (m) => { sent.push(m) } })
+    const drain = async () => { await new Promise((r) => setTimeout(r, 150)); return sent.splice(0) }
+    const KEY = process.env.TICKETS_API_KEY
+    try {
+      aiReply = JSON.stringify({ title: 'Totals are wrong', type: 'bug', description: 'Totals are wrong.', acceptance_criteria: ['right totals'] })
+      const jana = await login('jana@coop.cat', 'jana-password-1')
+      const team = await login('team@coop.cat', 'team-password-1')
+      const { id } = await (await call(jana, '/issues', { method: 'POST', body: newIssueForm('Els totals surten malament', [['shot.png', 'PNG1', 'image/png']]) })).json()
+      await drain()
+      const file = path.join(dataDir, 'issues', fs.readdirSync(path.join(dataDir, 'issues')).find((f) => f.startsWith(`${id}-`)))
+      assert.match(fs.readFileSync(file, 'utf8'), /## Original report\n> Els totals surten malament\n>\n> !\[shot\.png\]\(files\/[a-f0-9]{24}\.png\)\n/)
+
+      // The team answers with a pasted screenshot, without the AI: nothing else changes.
+      aiRequest = null
+      const before = fs.readFileSync(file, 'utf8')
+      const form = newIssueForm('Ja ho mirem. Així?', [['captura-1.png', 'PNG2', 'image/png'], ['dades.csv', 'a;b', 'text/csv']])
+      form.append('ai', 'false')
+      let res = await call(team, `/issues/${id}/messages`, { method: 'POST', body: form })
+      assert.strictEqual(res.status, 201)
+      assert.deepStrictEqual(await res.json(), { ai: false, reply: '' })
+      assert.strictEqual(aiRequest, null)
+      const md = fs.readFileSync(file, 'utf8')
+      assert.strictEqual(md.split('## Original report')[0].replace(/updated: .*|  - file[\s\S]*?size: \d+\n/g, ''), before.split('## Original report')[0].replace(/updated: .*|  - file[\s\S]*?size: \d+\n/g, ''))
+      assert.match(md, /## Conversation\n\*\*\d{4}-\d\d-\d\d \d\d:\d\d · Equip Jordi \(team@coop\.cat\):\*\*\n> Ja ho mirem\. Així\?\n>\n> !\[captura-1\.png\]\(files\/[a-f0-9]{24}\.png\)\n> \[dades\.csv\]\(files\/[a-f0-9]{24}\.csv\)\n\n## Log/)
+      assert.match(md, /— message from team@coop\.cat\n$/)
+
+      // Jana gets it by email; whoever wrote it doesn't.
+      let mails = await drain()
+      assert.deepStrictEqual(mails.map((m) => m.to).filter((t) => t.endsWith('@coop.cat') && t !== 'boss@coop.cat'), ['jana@coop.cat'])
+      assert.match(mails.find((m) => m.to === 'jana@coop.cat').subject, /— Nou missatge$/)
+      assert.match(mails.find((m) => m.to === 'jana@coop.cat').text, /Equip Jordi ha escrit[\s\S]*Ja ho mirem[\s\S]*\(2 fitxers adjunts\)/)
+
+      // Shown as a conversation: her report first, then the team's message with its image inline.
+      const { issue } = await (await call(jana, `/issues/${id}`)).json()
+      assert.doesNotMatch(issue.html, /Conversa|Ja ho mirem|Informe original/)
+      assert.strictEqual(issue.messages.length, 2)
+      assert.deepStrictEqual({ ...issue.messages[0], html: undefined }, { name: 'Jana', date: issue.created, time: null, ai: false, mine: true, team: false, first: true, html: undefined })
+      assert.match(issue.messages[0].html, new RegExp(`<img src="/api/issues/${id}/files/[a-f0-9]{24}\\.png" alt="shot\\.png"`))
+      const reply = issue.messages[1]
+      assert.strictEqual(reply.name, 'Equip Jordi')
+      assert.strictEqual(reply.team, true)
+      assert.strictEqual(reply.mine, false)
+      assert.match(reply.time, /^\d\d:\d\d$/)
+      assert.doesNotMatch(JSON.stringify(issue.messages), /team@coop\.cat/)
+      assert.match(reply.html, new RegExp(`<img src="/api/issues/${id}/files/[a-f0-9]{24}\\.png" alt="captura-1\\.png"`))
+      assert.match(reply.html, new RegExp(`<a href="/api/issues/${id}/files/[a-f0-9]{24}\\.csv"[^>]*>dades\\.csv</a>`))
+      assert.strictEqual(issue.attachments.length, 3)
+      assert.ok(issue.attachments.every((a) => a.inChat))
+      const img = reply.html.match(/src="\/api(\/issues\/[^"]+)"/)[1]
+      assert.strictEqual(await (await call(jana, img)).text(), 'PNG2')
+
+      // Jana turns emails off at the top of the page: no more emails for her.
+      assert.strictEqual((await call(jana, '/me', { method: 'PATCH', json: { emails: 'no' } })).status, 400)
+      res = await call(jana, '/me', { method: 'PATCH', json: { emails: false } })
+      assert.strictEqual((await res.json()).user.emails, false)
+      assert.strictEqual((await (await call(jana, '/me')).json()).user.emails, false)
+      const again = newIssueForm('Un altre missatge')
+      again.append('ai', 'false')
+      await call(team, `/issues/${id}/messages`, { method: 'POST', body: again })
+      mails = await drain()
+      assert.ok(!mails.some((m) => m.to === 'jana@coop.cat'))
+      await call(jana, '/me', { method: 'PATCH', json: { emails: true } })
+      assert.strictEqual(users.find('jana@coop.cat').emails, undefined)
+
+      // A reply the team adds to the file through the API reaches her too.
+      const raw = await (await fetch(`${base}/api/v1/issues/${id}`, { headers: { Authorization: `Bearer ${KEY}` } })).json()
+      const markdown = raw.markdown.replace('\n## Log', '\n**2026-12-21 · Equip Jordi (team@coop.cat):**\n> Fet! Ja està publicat.\n\n## Log')
+      res = await fetch(`${base}/api/v1/issues/${id}`, { method: 'PUT', headers: { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json', 'If-Match': raw.hash }, body: JSON.stringify({ markdown }) })
+      assert.strictEqual(res.status, 200)
+      mails = await drain()
+      assert.deepStrictEqual(mails.filter((m) => m.to === 'jana@coop.cat').map((m) => m.text.split('\n').slice(0, 3).join('\n')), ['Equip Jordi ha escrit al tiquet #' + id + ': Totals are wrong\n\n  Fet! Ja està publicat.'])
+      assert.ok(!mails.some((m) => m.to === 'team@coop.cat'))
     } finally {
       mailer.setTransport(null)
     }

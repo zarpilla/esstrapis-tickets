@@ -45,6 +45,77 @@ function showError(form, err) {
   p.hidden = !err
 }
 
+// Files to send with a form: picked, pasted (Ctrl+V) or dropped onto it, shown as
+// thumbnails that can be removed before sending.
+function filePicker(form) {
+  const input = form.querySelector('input[type=file]')
+  const list = form.querySelector('.pending-files')
+  const { extensions, maxFiles, maxFileMb } = session.upload
+  input.accept = extensions.join(',')
+  let files = []
+  let urls = []
+  const draw = () => {
+    urls.forEach((u) => URL.revokeObjectURL(u))
+    urls = []
+    list.replaceChildren(...files.map((f, i) => {
+      let thumb = null
+      if (f.type.startsWith('image/')) {
+        const url = URL.createObjectURL(f)
+        urls.push(url)
+        thumb = el('img', { src: url, alt: '' })
+      }
+      const remove = el('button', { type: 'button', class: 'chip-remove', title: `Treu ${f.name}`, 'aria-label': `Treu ${f.name}` }, '×')
+      remove.addEventListener('click', () => { files.splice(i, 1); draw() })
+      return el('li', { class: thumb ? 'pending image' : 'pending' }, thumb, el('span', { class: 'name' }, f.name), remove)
+    }))
+    list.hidden = !files.length
+  }
+  let pasted = 0
+  const add = (incoming) => {
+    showError(form)
+    for (let f of incoming) {
+      // Screenshots pasted from the clipboard come as "image.png": give each its own name.
+      if (!f.name || /^image\.\w+$/.test(f.name)) {
+        const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
+        f = new File([f], `captura-${++pasted}.${ext}`, { type: f.type })
+      }
+      const ext = `.${f.name.split('.').pop().toLowerCase()}`
+      if (!extensions.includes(ext)) { showError(form, new Error(`No es pot adjuntar «${f.name}»: tipus de fitxer no permès.`)); continue }
+      if (f.size > maxFileMb * 1024 * 1024) { showError(form, new Error(`«${f.name}» fa més de ${maxFileMb} MB.`)); continue }
+      if (files.length >= maxFiles) { showError(form, new Error(`Com a màxim ${maxFiles} fitxers per missatge.`)); break }
+      files.push(f)
+    }
+    draw()
+  }
+  input.addEventListener('change', () => { add([...input.files]); input.value = '' })
+  form.addEventListener('paste', (e) => {
+    const pastedFiles = [...(e.clipboardData?.files || [])]
+    if (!pastedFiles.length) return
+    e.preventDefault()
+    add(pastedFiles)
+  })
+  form.addEventListener('dragover', (e) => {
+    if (![...e.dataTransfer.types].includes('Files')) return
+    e.preventDefault()
+    form.classList.add('dragging')
+  })
+  form.addEventListener('dragleave', (e) => { if (!form.contains(e.relatedTarget)) form.classList.remove('dragging') })
+  form.addEventListener('drop', (e) => {
+    form.classList.remove('dragging')
+    if (!e.dataTransfer.files.length) return
+    e.preventDefault()
+    add([...e.dataTransfer.files])
+  })
+  // Ctrl+Enter (Cmd+Enter) sends.
+  form.querySelector('textarea').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit() }
+  })
+  return {
+    appendTo(data) { for (const f of files) data.append('files', f, f.name) },
+    clear() { files = []; draw() },
+  }
+}
+
 // --- Views ---------------------------------------------------------------------
 function renderLogin() {
   mount('tpl-login')
@@ -64,18 +135,19 @@ async function renderHome() {
   mount('tpl-home')
   const form = document.getElementById('new-form')
   const hint = form.querySelector('.hint')
-  const fileInput = form.querySelector('input[type=file]')
-  fileInput.accept = session.upload.extensions.join(',')
+  const picker = filePicker(form)
   hint.textContent = `Fins a ${session.upload.maxFiles} fitxers de ${session.upload.maxFileMb} MB: imatges, PDF, text, Office/LibreOffice.`
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
     showError(form)
-    const button = form.querySelector('button')
+    const button = form.querySelector('button[type=submit]')
     button.disabled = true
     button.textContent = 'Redactant el tiquet…'
     try {
-      const { id } = await api('/issues', { method: 'POST', body: new FormData(form) })
+      const data = new FormData(form)
+      picker.appendTo(data)
+      const { id } = await api('/issues', { method: 'POST', body: data })
       location.hash = `#/issue/${id}`
     } catch (err) {
       showError(form, err)
@@ -126,7 +198,27 @@ async function renderHome() {
   draw()
 }
 
-async function renderIssue(id, aiReply) {
+function drawMessages(issue) {
+  const list = document.getElementById('messages')
+  if (!issue.messages.length) {
+    list.replaceChildren(el('li', { class: 'muted empty' }, 'Encara no hi ha cap missatge.'))
+    return
+  }
+  list.replaceChildren(...issue.messages.map((m) => {
+    const kind = m.ai ? 'ai' : m.mine ? 'mine' : m.team ? 'team' : 'other'
+    const body = el('div', { class: 'msg-body md' })
+    // Rendered server-side from Markdown, with raw HTML escaped and links filtered.
+    body.innerHTML = m.html
+    return el('li', { class: `msg ${kind}` },
+      el('div', { class: 'msg-head' },
+        el('strong', {}, m.mine ? 'Tu' : m.name),
+        m.team ? el('span', { class: 'badge team' }, 'Equip') : null,
+        el('span', { class: 'muted' }, `${m.date}${m.time ? ` ${m.time}` : ''}${m.first ? ' · informe inicial' : ''}`)),
+      body)
+  }))
+}
+
+async function renderIssue(id, aiNote) {
   mount('tpl-issue')
   const { issue } = await api(`/issues/${encodeURIComponent(id)}`)
   const set = (k, text) => { view.querySelector(`[data-k="${k}"]`).textContent = text }
@@ -203,38 +295,52 @@ async function renderIssue(id, aiReply) {
       ? "Tiquet compartit amb tu: hi pots afegir informació. Només l'autor o un administrador en poden canviar l'estat."
       : "Tiquet públic: només l'autor o un administrador el poden modificar."
   }
-  if (!issue.canReply) document.getElementById('followup').remove()
 
   drawSharing(issue, save)
+  drawMessages(issue)
 
-  const replyBox = view.querySelector('.ai-reply')
-  if (aiReply) {
-    replyBox.hidden = false
-    replyBox.textContent = aiReply
+  if (aiNote) {
+    const note = view.querySelector('.ai-note')
+    note.hidden = false
+    note.textContent = aiNote
   }
 
-  const form = document.getElementById('followup-form')
-  if (form) form.querySelector('input[type=file]').accept = session.upload.extensions.join(',')
-  form?.addEventListener('submit', async (e) => {
-    e.preventDefault()
-    showError(form)
-    const button = form.querySelector('button')
-    button.disabled = true
-    button.textContent = 'Actualitzant el tiquet…'
-    try {
-      const { ai, reply } = await api(`/issues/${issue.id}/messages`, { method: 'POST', body: new FormData(form) })
-      await renderIssue(id, ai ? reply : "L'IA no està disponible ara mateix: el missatge s'ha afegit al tiquet sense reescriure'l.")
-    } catch (err) {
-      showError(form, err)
-      button.disabled = false
-      button.textContent = 'Envia'
-    }
-  })
+  const form = document.getElementById('message-form')
+  if (!issue.canReply) form.remove()
+  else {
+    const picker = filePicker(form)
+    // The AI rewrites the ticket from users' messages by default; the team just answers.
+    form.ai.checked = session.user.role !== 'admin'
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      showError(form)
+      const button = form.querySelector('button[type=submit]')
+      const useAi = form.ai.checked
+      button.disabled = true
+      button.textContent = useAi ? 'Actualitzant el tiquet…' : 'Enviant…'
+      try {
+        const data = new FormData()
+        data.append('text', form.text.value)
+        data.append('ai', String(useAi))
+        picker.appendTo(data)
+        const { ai } = await api(`/issues/${issue.id}/messages`, { method: 'POST', body: data })
+        await renderIssue(id, useAi && !ai ? "L'IA no està disponible ara mateix: el missatge s'ha afegit sense reescriure el tiquet." : '')
+        document.getElementById('messages').lastElementChild?.scrollIntoView({ block: 'nearest' })
+      } catch (err) {
+        showError(form, err)
+        button.disabled = false
+        button.textContent = 'Envia'
+      }
+    })
+  }
 
-  if (issue.attachments.length) {
+  // Files a message already shows are not listed again.
+  const others = issue.attachments.filter((a) => !a.inChat)
+  if (others.length) {
     const box = document.getElementById('attachments')
     box.hidden = false
-    box.querySelector('ul').replaceChildren(...issue.attachments.map((a) => {
+    if (others.length < issue.attachments.length) document.getElementById('attachments-title').textContent = 'Altres adjunts'
+    box.querySelector('ul').replaceChildren(...others.map((a) => {
       const href = `/api/issues/${issue.id}/files/${encodeURIComponent(a.file)}`
       const isImage = /\.(png|jpe?g|gif|webp)$/i.test(a.file)
       return el('li', {},
@@ -278,8 +384,28 @@ async function loadSession() {
   try { session = await api('/me') } catch { session = null }
   const who = document.getElementById('whoami')
   who.hidden = !session
-  if (session) document.getElementById('username').textContent = `${session.user.name}${session.user.role === 'admin' ? ' (admin)' : ''}`
+  if (!session) return
+  document.getElementById('username').textContent = `${session.user.name}${session.user.role === 'admin' ? ' (admin)' : ''}`
+  // Only users named by an email address can get emails.
+  document.getElementById('mail-switch').hidden = !session.user.canEmail
+  document.getElementById('emails').checked = session.user.emails
 }
+
+const emailsBox = document.getElementById('emails')
+emailsBox.addEventListener('change', async () => {
+  const wanted = emailsBox.checked
+  emailsBox.disabled = true
+  try {
+    const { user } = await api('/me', { method: 'PATCH', json: { emails: wanted } })
+    session.user = user
+  } catch (err) {
+    emailsBox.checked = !wanted
+    alert(`No s'ha pogut desar: ${err.message}`)
+  } finally {
+    emailsBox.disabled = false
+    emailsBox.checked = session ? session.user.emails : emailsBox.checked
+  }
+})
 
 async function render() {
   document.title = 'ESSTRAPIS · Tiquets'

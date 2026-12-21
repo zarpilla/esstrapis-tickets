@@ -40,12 +40,14 @@ const markdown = new Marked({
     html({ text }) { return escapeHtml(text) },
     link({ href, tokens }) {
       const label = this.parser.parseInline(tokens)
-      const safe = safeHref(href)
+      const safe = ATTACHMENT_URL.test(href || '') ? href : safeHref(href)
       return safe ? `<a href="${escapeHtml(safe)}" rel="noopener noreferrer nofollow" target="_blank">${label}</a>` : label
     },
     // Only the ticket's own attachments (see inlineAttachments); no remote images.
     image({ href, text }) {
-      return ATTACHMENT_URL.test(href || '') ? `<img src="${escapeHtml(href)}" alt="${escapeHtml(text)}" loading="lazy">` : escapeHtml(text)
+      if (!ATTACHMENT_URL.test(href || '')) return escapeHtml(text)
+      const src = escapeHtml(href)
+      return `<a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="${escapeHtml(text)}" loading="lazy"></a>`
     },
   },
 })
@@ -84,6 +86,46 @@ function inlineAttachments(issue, md) {
     const att = issue.attachments.find((a) => a.name === name && (ALLOWED_UPLOADS[extOf(a.file)] || '').startsWith('image/'))
     return att ? `![${alt}](/api/issues/${issue.id}/files/${att.file})` : m
   })
+}
+
+// files/<stored name> (how messages list their files, see issues.fileRefs) points to
+// that attachment of this ticket.
+function linkFiles(issue, md) {
+  return md.replace(/\]\(files\/([a-f0-9]{24}\.[a-z0-9]+)\)/g, (m, file) =>
+    (issue.attachments.some((a) => a.file === file) ? `](/api/issues/${issue.id}/files/${file})` : m))
+}
+
+const renderText = (issue, md) => markdown.parse(inlineAttachments(issue, linkFiles(issue, md)))
+
+// The sections shown as the conversation, not in the ticket body (English and Catalan headings).
+const CHAT_SECTIONS = ['Original report', 'Conversation', 'Informe original', 'Conversa']
+function withoutChat(body) {
+  const { top, sections } = issues.splitBody(body)
+  return issues.joinBody(top, sections.filter((x) => !CHAT_SECTIONS.includes(x.heading)))
+}
+
+// Original report + Conversation, as chat messages. Usernames (emails) are not shown
+// to others; `mine` and `team` (an admin, or the team's API) are enough to draw them.
+function chatMessages(issue, viewer) {
+  const all = users.load()
+  const teamNames = new Set([API_ACTOR.name, ...all.filter((u) => u.role === 'admin').map((u) => u.name)])
+  const isTeam = (username, name) => (username ? all.some((u) => u.username === username && u.role === 'admin') : teamNames.has(name))
+  const messages = []
+  const original = issues.originalReport(issue.body)
+  if (original) {
+    const author = users.find(issue.author)
+    messages.push({ name: author ? author.name : issue.author || API_ACTOR.name, date: issue.created, time: null, ai: false, mine: issue.author === viewer.username, team: false, first: true, html: renderText(issue, original) })
+  }
+  for (const m of issues.parseConversation(issue.body)) {
+    messages.push({ name: m.ai ? 'IA' : m.name, date: m.date, time: m.time, ai: m.ai, mine: Boolean(m.username) && m.username === viewer.username, team: !m.ai && isTeam(m.username, m.name), html: renderText(issue, m.text) })
+  }
+  return messages
+}
+
+// Files a message already shows: the Adjunts list leaves them out.
+function filesInChat(issue) {
+  const text = [issues.originalReport(issue.body) || '', ...issues.parseConversation(issue.body).map((m) => m.text)].join('\n')
+  return new Set([...text.matchAll(/\]\(files\/([a-f0-9]{24}\.[a-z0-9]+)\)/g)].map((m) => m[1]))
 }
 
 function sendAttachment(res, issue, name) {
@@ -202,9 +244,24 @@ apiV1.put('/issues/:id', async (req, res) => {
   res.status(before ? 200 : 201).json(issues.raw(req.params.id))
   if (before) {
     const after = issues.get(req.params.id)
-    mailer.changed(inCatalan(before, translations.cached(before)), inCatalan(after, translations.cached(after)), API_ACTOR)
+    const ca = inCatalan(after, translations.cached(after))
+    mailer.changed(inCatalan(before, translations.cached(before)), ca, API_ACTOR)
+    // A reply the team wrote in the file reaches the people of the ticket, as one written on the site.
+    for (const m of newMessages(before, after)) {
+      const author = (m.username && users.find(m.username)) || { username: m.username || API_ACTOR.username, name: m.name }
+      mailer.followUp(ca, author, m.text.replace(/!?\[([^\]]*)\]\(files\/[^)]+\)/g, '[$1]'))
+    }
   }
 })
+
+// Messages added at the end of the Conversation (not AI replies); none if earlier ones changed.
+function newMessages(before, after) {
+  const old = issues.parseConversation(before.body)
+  const now = issues.parseConversation(after.body)
+  const same = (a, b) => a.date === b.date && a.name === b.name && a.text === b.text
+  if (now.length <= old.length || !old.every((m, i) => same(m, now[i]))) return []
+  return now.slice(old.length).filter((m) => !m.ai)
+}
 
 // Attach files: multipart `files`. Only the frontmatter's attachments change.
 apiV1.post('/issues/:id/files', upload.array('files'), async (req, res) => {
@@ -331,6 +388,13 @@ app.post('/api/logout', (req, res) => {
   res.json({ ok: true })
 })
 
+// The user's own settings: { emails: boolean } turns notification emails on or off.
+app.patch('/api/me', requireUser, (req, res) => {
+  const { emails } = req.body || {}
+  if (typeof emails !== 'boolean') return res.status(400).json({ error: 'Nothing to change' })
+  res.json({ user: users.publicUser(users.setEmails(req.user.username, emails)) })
+})
+
 app.get('/api/me', requireUser, (req, res) => {
   res.json({ user: users.publicUser(req.user), statuses: issues.STATUSES, closed: issues.CLOSED, types: issues.TYPES, priorities: issues.PRIORITIES, upload: { ...config.upload, extensions: Object.keys(ALLOWED_UPLOADS) } })
 })
@@ -355,16 +419,19 @@ app.get('/api/issues/:id', requireUser, async (req, res) => {
   if (!issue || !canSee(req.user, issue)) return res.status(404).json({ error: 'Not found' })
   const ca = await translations.ensure(issue, req.query.wait ? config.ai.translateWaitMs : 0)
   const { body, ...rest } = issue
+  const shown = filesInChat(issue)
   res.json({
     issue: {
       ...forViewer(req.user, rest),
+      attachments: issue.attachments.map((a) => ({ ...a, inChat: shown.has(a.file) })),
       title: ca.title,
       canEdit: canEdit(req.user, issue),
       canReply: canReply(req.user, issue),
-      html: markdown.parse(inlineAttachments(issue, ca.body)),
+      html: renderText(issue, withoutChat(ca.body)),
+      messages: chatMessages(issue, req.user),
       translated: ca.translated,
       translating: Boolean(ca.pending),
-      ...(ca.translated && isAdmin(req.user) ? { original: { title: issue.title, html: markdown.parse(inlineAttachments(issue, body)) } } : {}),
+      ...(ca.translated && isAdmin(req.user) ? { original: { title: issue.title, html: renderText(issue, withoutChat(body)) } } : {}),
     },
   })
 })
@@ -372,11 +439,25 @@ app.get('/api/issues/:id', requireUser, async (req, res) => {
 // Caps AI calls per user (new tickets + follow-ups), so a leaked account can't burn the z.ai quota.
 const created = new Map()
 const MAX_ISSUES_PER_HOUR = 30
+const TOO_MANY = 'Too many AI requests in the last hour. Try again later.'
+function aiAllowed(user) {
+  const recent = (created.get(user.username) || []).filter((t) => t > Date.now() - 3600 * 1000)
+  if (recent.length >= MAX_ISSUES_PER_HOUR) return false
+  created.set(user.username, [...recent, Date.now()])
+  return true
+}
 function creationAllowed(req, res, next) {
-  const recent = (created.get(req.user.username) || []).filter((t) => t > Date.now() - 3600 * 1000)
-  if (recent.length >= MAX_ISSUES_PER_HOUR) return res.status(429).json({ error: 'Too many AI requests in the last hour. Try again later.' })
-  created.set(req.user.username, [...recent, Date.now()])
+  if (!aiAllowed(req.user)) return res.status(429).json({ error: TOO_MANY })
   next()
+}
+// Plain messages don't call the AI, but they still store files: a looser cap.
+const posted = new Map()
+const MAX_MESSAGES_PER_HOUR = 120
+function messageAllowed(user) {
+  const recent = (posted.get(user.username) || []).filter((t) => t > Date.now() - 3600 * 1000)
+  if (recent.length >= MAX_MESSAGES_PER_HOUR) return false
+  posted.set(user.username, [...recent, Date.now()])
+  return true
 }
 
 function readText(req) {
@@ -417,21 +498,28 @@ app.post('/api/issues', requireUser, creationAllowed, upload.array('files'), asy
   }
 })
 
-// Follow-up: the user adds information; the AI rewrites the ticket and replies.
-app.post('/api/issues/:id/messages', requireUser, creationAllowed, upload.array('files'), async (req, res) => {
+// A message in the ticket's conversation. With ai (the default) the AI rewrites the
+// ticket from it and replies; with ai=false it's a plain message (e.g. the team answering).
+app.post('/api/issues/:id/messages', requireUser, upload.array('files'), async (req, res) => {
   const files = req.files || []
   try {
     const issue = issues.get(req.params.id)
     if (!issue || !canSee(req.user, issue)) return res.status(404).json({ error: 'Not found' })
     if (!canReply(req.user, issue)) return res.status(403).json({ error: 'Only the author or an admin can change this ticket' })
+    const useAi = req.body.ai !== 'false'
+    if (!messageAllowed(req.user) || (useAi && !aiAllowed(req.user))) return res.status(429).json({ error: TOO_MANY })
     const text = readText(req)
-    const current = `Type: ${issue.type} · Priority: ${issue.priority} · Project: ${issue.project || '-'}\n\n${issue.body}`
-    const { draft, reply } = await ai.reviseIssue(current, text, files)
+    let draft = null
+    let reply = ''
+    if (useAi) {
+      const current = `Type: ${issue.type} · Priority: ${issue.priority} · Project: ${issue.project || '-'}\n\n${issue.body}`
+      ;({ draft, reply } = await ai.reviseIssue(current, text, files))
+    }
     const attachments = describeFiles(files)
-    const updated = await issues.addFollowUp(issue.id, { draft, message: text, reply, author: req.user, attachments })
+    const updated = await issues.addFollowUp(issue.id, { draft, message: text, reply, author: req.user, attachments, useAi })
     storeFiles(issue.id, files, attachments)
     res.status(201).json({ ai: Boolean(draft), reply })
-    translations.ensure(updated).then((ca) => mailer.followUp(inCatalan(updated, ca), req.user, text, reply))
+    translations.ensure(updated).then((ca) => mailer.followUp(inCatalan(updated, ca), req.user, text, reply, attachments.length))
   } finally {
     cleanupTmp(files)
   }

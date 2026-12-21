@@ -15,6 +15,9 @@
     <div class="top-actions">
       <button id="theme" class="theme-toggle" type="button"></button>
       <div id="whoami" hidden>
+        <label class="mail-switch" id="mail-switch" title="Rebre un correu quan hi ha canvis o missatges nous als teus tiquets" hidden>
+          <input type="checkbox" id="emails" role="switch"><span class="switch-track" aria-hidden="true"></span><span class="switch-label"><span class="long">Avisos per correu</span><span class="short">Correu</span></span>
+        </label>
         <span id="username"></span>
         <button id="logout" class="link">Surt</button>
       </div>
@@ -42,8 +45,12 @@
       <form id="new-form">
         <textarea name="text" rows="7" minlength="10" maxlength="20000" required placeholder="Ex.: A la pàgina de Factures, quan canvio la data d'una factura emesa..."></textarea>
         <label class="check"><input type="checkbox" name="public" value="true"> Públic: tots els usuaris el poden veure</label>
+        <ul class="pending-files" hidden></ul>
         <div class="row">
-          <input type="file" name="files" multiple>
+          <div class="attach">
+            <label class="attach-btn"><input type="file" multiple hidden>Adjunta fitxers</label>
+            <span class="muted attach-hint">o enganxa (Ctrl+V) o arrossega aquí captures i documents</span>
+          </div>
           <button type="submit">Envia</button>
         </div>
         <p class="hint muted"></p>
@@ -102,19 +109,24 @@
       <p class="muted translating" hidden><span class="spinner"></span>Traduint el tiquet al català…</p>
       <article id="body" class="md"></article>
       <div id="attachments" hidden>
-        <h2>Adjunts</h2>
+        <h2 id="attachments-title">Adjunts</h2>
         <ul class="files"></ul>
       </div>
     </section>
 
-    <section class="card" id="followup">
-      <h2>Afegeix informació</h2>
-      <p class="muted">Respon les preguntes o explica més detalls. L'IA actualitzarà el tiquet i et contestarà.</p>
-      <p class="ai-reply" hidden></p>
-      <form id="followup-form">
-        <textarea name="text" rows="4" maxlength="20000" required placeholder="Ex.: Passa a totes les pàgines, des d'ahir al matí..."></textarea>
+    <section class="card" id="chat">
+      <h2>Conversa</h2>
+      <ol class="messages" id="messages"></ol>
+      <p class="muted ai-note" hidden></p>
+      <form id="message-form" class="composer">
+        <textarea name="text" rows="3" maxlength="20000" required placeholder="Escriu un missatge, respon les preguntes o explica més detalls…"></textarea>
+        <label class="check ai-check"><input type="checkbox" name="ai"> Que l'IA actualitzi la descripció del tiquet amb aquest missatge i et contesti</label>
+        <ul class="pending-files" hidden></ul>
         <div class="row">
-          <input type="file" name="files" multiple>
+          <div class="attach">
+            <label class="attach-btn"><input type="file" multiple hidden>Adjunta fitxers</label>
+            <span class="muted attach-hint">o enganxa (Ctrl+V) o arrossega aquí captures i documents</span>
+          </div>
           <button type="submit">Envia</button>
         </div>
         <p class="error" hidden></p>
